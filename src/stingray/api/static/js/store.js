@@ -42,6 +42,7 @@
   const listeners = new Set();
   const historyCache = new Map();
   const historyInflight = new Map();
+  const sessionWaiters = [];
 
   let channel = null;
   try {
@@ -88,6 +89,7 @@
   function notify() {
     const state = snapshot();
     updateNotice(state);
+    releaseSessionWaiters();
     listeners.forEach(function (listener) {
       try { listener(state); } catch (err) { console.error('DP listener error:', err); }
     });
@@ -140,6 +142,16 @@
     return sessionToken ? { 'X-Stingray-Session': sessionToken } : {};
   }
 
+  // 'open' means the server has no session gate; 'active' means we hold a token.
+  function sessionGateOpen() {
+    return sessionState === 'active' || sessionState === 'open';
+  }
+
+  function releaseSessionWaiters() {
+    if (!sessionGateOpen()) return;
+    sessionWaiters.splice(0).forEach(function (waiter) { waiter.resolve(); });
+  }
+
   function sessionRequest(action, token) {
     const payload = { action: action };
     if (token) payload.token = token;
@@ -163,6 +175,9 @@
     sessionToken = null;
     sessionState = 'expired';
     lastError = 'Session expired';
+    sessionWaiters.splice(0).forEach(function (waiter) {
+      waiter.reject(new Error('Session expired'));
+    });
     notify();
   }
 
@@ -229,11 +244,18 @@
 
   function poll() {
     if (inflight) return inflight;
+    if (!sessionGateOpen()) return Promise.resolve();
+    const tokenAtRequest = sessionToken;
     const headers = sessionHeaders();
     if (etag) headers['If-None-Match'] = etag;
     inflight = fetch(LATEST_URL, { cache: 'no-store', headers: headers })
       .then(async function (response) {
-        if (response.status === 401) { expireSession(); return; }
+        // Only a rejection of a real token means the lease is over. A 401 on a
+        // tokenless request is the gate telling us to acquire, not an expiry.
+        if (response.status === 401) {
+          if (tokenAtRequest) expireSession();
+          return;
+        }
         const responseEtag = response.headers && response.headers.get
           ? response.headers.get('ETag')
           : null;
@@ -263,8 +285,8 @@
 
   function tick() {
     if (document.hidden) return;
-    if (sessionState === 'new' || sessionState === 'expired' || sessionState === 'error') return;
-    if (sessionState === 'busy') {
+    if (sessionState === 'new' || sessionState === 'expired') return;
+    if (sessionState === 'busy' || sessionState === 'error') {
       if (Date.now() - lastSessionTryAt >= SESSION_RETRY_MS) acquireSession();
       return;
     }
@@ -300,6 +322,31 @@
     historyCache.set(message.key, message.entry);
   }
 
+  function fetchHistory(metric, hours, since, key, inflightKey) {
+    const tokenAtRequest = sessionToken;
+    const url = HISTORY_URL + '&metric=' + encodeURIComponent(metric) +
+      '&hours=' + encodeURIComponent(hours) + '&limit=900' +
+      (since === null ? '' : '&since=' + encodeURIComponent(since));
+    const request = fetch(url, { cache: 'no-store', headers: sessionHeaders() })
+      .then(async function (response) {
+        if (response.status === 401) {
+          if (tokenAtRequest) expireSession();
+          throw new Error(tokenAtRequest ? 'session_expired' : 'Waiting for viewer session');
+        }
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const payload = await response.json();
+        if (since === null) {
+          const entry = Object.assign({}, payload, { fetchedAt: Date.now() });
+          historyCache.set(key, entry);
+          if (channel) channel.postMessage({ type: 'history', key: key, entry: entry });
+        }
+        return payload;
+      })
+      .finally(function () { historyInflight.delete(inflightKey); });
+    historyInflight.set(inflightKey, request);
+    return request;
+  }
+
   function history(metric, hours, options) {
     const opts = options || {};
     const key = historyKey(metric, hours);
@@ -314,27 +361,21 @@
     if (!opts.force && since === null && cached && Date.now() - cached.fetchedAt < HISTORY_TTL_MS) {
       return Promise.resolve(cached);
     }
-    let url = HISTORY_URL + '&metric=' + encodeURIComponent(metric) +
-      '&hours=' + encodeURIComponent(hours) + '&limit=900';
-    if (since !== null) url += '&since=' + encodeURIComponent(since);
     const inflightKey = key + '|' + (since === null ? 'new' : String(since));
     if (historyInflight.has(inflightKey)) return historyInflight.get(inflightKey);
-
-    const request = fetch(url, { cache: 'no-store', headers: sessionHeaders() })
-      .then(async function (response) {
-        if (response.status === 401) { expireSession(); throw new Error('session_expired'); }
-        if (!response.ok) throw new Error('HTTP ' + response.status);
-        const payload = await response.json();
-        if (since === null) {
-          const entry = Object.assign({}, payload, { fetchedAt: Date.now() });
-          historyCache.set(key, entry);
-          if (channel) channel.postMessage({ type: 'history', key: key, entry: entry });
-        }
-        return payload;
-      })
-      .finally(function () { historyInflight.delete(inflightKey); });
-    historyInflight.set(inflightKey, request);
-    return request;
+    if (!sessionGateOpen()) {
+      // Widgets request history on page load, before acquire resolves. Wait for
+      // the session instead of firing a tokenless request whose 401 would be
+      // misread as expiry and break the busy/error retry loop.
+      const request = new Promise(function (resolve, reject) {
+        sessionWaiters.push({ resolve: resolve, reject: reject });
+      }).then(function () {
+        return fetchHistory(metric, hours, since, key, inflightKey);
+      }).finally(function () { historyInflight.delete(inflightKey); });
+      historyInflight.set(inflightKey, request);
+      return request;
+    }
+    return fetchHistory(metric, hours, since, key, inflightKey);
   }
 
   function cachedHistory(metric, hours) {

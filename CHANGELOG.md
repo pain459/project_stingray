@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.18] - 2026-11-29
+
+### Fixed
+- Dashboard widgets no longer request history before the viewer session token is
+  acquired. Those tokenless requests returned 401 and were misreported as a
+  15-minute expiry, which stopped acquire retries and made a fresh page rotate
+  between "Another browser is viewing the dashboard" and "Session expired".
+  History calls now wait for the session gate, busy/error states keep retrying
+  acquire, and only a rejection of a real token expires the session.
+- Bumped the cached `store.js` asset to `?v=4` so browsers pick up the fix.
+
 ## [0.2.17] - 2026-11-29
 
 ### Added

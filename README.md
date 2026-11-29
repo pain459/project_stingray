@@ -55,15 +55,15 @@ for the release process, bootstrap, verification and rollback, and
 [`docs/deployment/systemd-service.md`](docs/deployment/systemd-service.md)
 for the service/unit reference and troubleshooting.
 
-Current deployed release: **v0.2.16** (`2f4986a`), verified on the Pi with
-checksum-matched assets. Parquet chunks use UUID names and are fsynced before
-and after rename; read queries skip damaged chunks so one bad file cannot break
-the history API. v0.2.17 adds partition-pruned reads, an offline compaction tool
-(`scripts/compact_parquet.py`, dry run by default), a 1-hour history default and
-a single server-enforced browser session (fixed 15-minute lease, released when
-the page closes). `/api/health`, the dashboard HTML and static assets stay open;
-datapoints endpoints require the `X-Stingray-Session` token from
-`POST /api/session`. See
+Current deployed release: **v0.2.17** (`51a388f`), verified on the Pi with
+checksum-matched assets. It provides partition-pruned Parquet reads, the offline
+compaction tool (`scripts/compact_parquet.py`, dry run by default), a 1-hour
+history default and a single server-enforced browser session (fixed 15-minute
+lease, released when the page closes). `/api/health`, the dashboard HTML and
+static assets stay open; datapoints endpoints require the `X-Stingray-Session`
+token from `POST /api/session`. The pending v0.2.18 fixes a browser race where
+widgets asked for history before the token existed and were shown a false
+session-expired notice. See
 [`docs/deployment/operator-runbook.md`](docs/deployment/operator-runbook.md) for
 the token-acquisition and compaction procedures.
 

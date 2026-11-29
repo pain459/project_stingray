@@ -231,8 +231,26 @@ journalctl -u stingray.service --since '30 minutes ago' --no-pager | grep -i -E 
 | `reads_failed` climbing, `last_error` populated | Acquisition problem | [Sensor / bus errors](#sensor--bus-errors) |
 | Fresh `/api/live`, stale `/api/history` and no new Parquet files | Write path blocked | Check disk space, permissions on `/mnt/stingray/parquet`, "batch" errors in journal |
 | Fresh Parquet files, fresh TFT, stale dashboard | Datapoints API too slow (too many chunks) or session busy/expired | Time `mode=latest` with a session token; check the `sessionNotice` banner; see [Slow datapoints API](#slow-datapoints-api-or-stale-dashboard-with-fresh-tft) |
+| Fresh page alternates between "Another browser is viewing the dashboard" and "Session expired" | v0.2.17 browser race: history was requested before the session token existed | Upgrade to v0.2.18 or newer; confirm the served `js/store.js?v=4` and see [Rotating session notices](#rotating-session-notices-on-a-fresh-page) |
 | All timestamps frozen but service active | Scheduler stalled | Journal around the last sample; check `top -H -p <pid>` for a stuck worker; restart only after capturing evidence |
 | Sensor present but no data for one metric | Per-sensor failure | Compare that sensor's counters in `/api/health`; do not use mock data as a workaround |
+
+### Rotating session notices on a fresh page
+
+On v0.2.17, dashboard widgets requested history before `POST /api/session`
+resolved. The tokenless `401` was treated as a real lease expiry, so the page
+stopped retrying acquire and flipped between the busy and expired notices even
+with no other viewer. v0.2.18 queues those history calls until the session gate
+opens and retries acquire from `busy`/`error`.
+
+```sh
+# Confirm the browser is served the fixed asset (version query string must be 4)
+curl -fsS http://127.0.0.1:8081/ | grep 'js/store.js'
+curl -fsS 'http://127.0.0.1:8081/js/store.js?v=4' | grep -c 'sessionWaiters'
+```
+
+If the asset is current and the notices persist, release any stale session with
+a normal service restart (approval required) and reload once.
 
 Sensor sampling intervals differ by design: SHT45 and SGP41 are high-frequency,
 SCD4X is ~5 s, and SPS30 is slower. A slow-moving metric is not necessarily

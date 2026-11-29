@@ -42,7 +42,11 @@ def test_single_browser_session_lifecycle() -> None:
     assert "action: 'release', token: token" in store
     assert "window.addEventListener('pagehide'" in store
     assert "window.addEventListener('beforeunload', releaseSession)" in store
-    assert "if (response.status === 401) { expireSession(); return; }" in store
+    assert "if (tokenAtRequest) expireSession();" in store
+    assert "if (!sessionGateOpen()) return Promise.resolve();" in store
+    assert "if (!sessionGateOpen()) {" in store
+    assert "sessionWaiters.push({ resolve: resolve, reject: reject });" in store
+    assert "if (sessionState === 'busy' || sessionState === 'error') {" in store
     assert 'id="sessionNotice"' in html
     assert ".session-notice[hidden]{display:none}" in css
 
@@ -116,7 +120,7 @@ def test_script_tags_are_ordered_and_cache_bumped() -> None:
     html = (_STATIC / "index.html").read_text(encoding="utf-8")
     scripts = [line.split('"')[1] for line in html.splitlines() if '<script src="js/' in line]
     assert scripts == [
-        "js/store.js?v=3",
+        "js/store.js?v=4",
         "js/chart.js?v=9",
         "js/history.js?v=14",
         "js/live.js?v=14",
