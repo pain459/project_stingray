@@ -2,17 +2,21 @@
  * store.js — the single browser-side data pull for the dashboard.
  *
  * The Pi only publishes datapoints and serves static assets. This module owns
- * polling, ETag revalidation, tab leadership, visibility pausing, and the
- * on-demand history cache. Every widget subscribes here; no widget fetches the
- * datapoint API itself. Wrapped in an IIFE to preserve the window.* contract.
+ * polling, ETag revalidation, tab leadership, visibility pausing, the single
+ * server-enforced browser session, and the on-demand history cache. Every
+ * widget subscribes here; no widget fetches the datapoint API itself. Wrapped
+ * in an IIFE to preserve the window.* contract.
  */
 (function () {
   'use strict';
 
   const LATEST_URL = '/api/datapoints?mode=latest';
   const HISTORY_URL = '/api/datapoints?mode=history';
+  const SESSION_URL = '/api/session';
   const POLL_MS = 5000;
   const LEASE_MS = 15000;
+  const SESSION_RENEW_MS = 60000;
+  const SESSION_RETRY_MS = 30000;
   const RETRY_CAP_MS = 60000;
   const HISTORY_TTL_MS = 300000;
   const CHANNEL_NAME = 'stingray-datapoints';
@@ -27,6 +31,11 @@
   let etag = null;
   let online = false;
   let leader = false;
+  let sessionToken = null;
+  let sessionState = 'new';
+  let sessionExpiresAt = 0;
+  let lastRenewAt = 0;
+  let lastSessionTryAt = 0;
   let lastError = '';
   let failures = 0;
   let retryAfter = 0;
@@ -57,13 +66,32 @@
       revision: revision,
       online: online,
       leader: leader,
+      sessionState: sessionState,
+      sessionExpiresAt: sessionExpiresAt,
       lastError: lastError
     };
   }
 
+  function updateNotice(state) {
+    const el = document.getElementById('sessionNotice');
+    if (!el) return;
+    let text = '';
+    if (state.sessionState === 'busy') {
+      text = 'Another browser is viewing the dashboard. Retrying every 30 seconds; reload to take over when it closes.';
+    } else if (state.sessionState === 'expired') {
+      text = 'Session expired after 15 minutes. Reload the page to reconnect.';
+    } else if (state.sessionState === 'error') {
+      text = 'Session unavailable: ' + (state.lastError || 'unknown error');
+    }
+    if (el.textContent !== text) el.textContent = text;
+    el.hidden = !text;
+  }
+
   function notify() {
+    const state = snapshot();
+    updateNotice(state);
     listeners.forEach(function (listener) {
-      try { listener(snapshot()); } catch (err) { console.error('DP listener error:', err); }
+      try { listener(state); } catch (err) { console.error('DP listener error:', err); }
     });
   }
 
@@ -110,6 +138,88 @@
     if (wasLeader) notify();
   }
 
+  function sessionHeaders() {
+    return sessionToken ? { 'X-Stingray-Session': sessionToken } : {};
+  }
+
+  function sessionRequest(action, token) {
+    const payload = { action: action };
+    if (token) payload.token = token;
+    return fetch(SESSION_URL, {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(async function (response) {
+      if (response.status === 401 || response.status === 409) {
+        const err = new Error(response.status === 409 ? 'session_busy' : 'session_expired');
+        err.code = response.status === 409 ? 'session_busy' : 'session_expired';
+        throw err;
+      }
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return response.json();
+    });
+  }
+
+  function expireSession() {
+    sessionToken = null;
+    sessionState = 'expired';
+    lastError = 'Session expired';
+    notify();
+  }
+
+  function acquireSession() {
+    lastSessionTryAt = Date.now();
+    return sessionRequest('acquire')
+      .then(function (data) {
+        if (data.session_disabled) {
+          sessionToken = null;
+          sessionState = 'open';
+          notify();
+          return;
+        }
+        sessionToken = data.token;
+        sessionExpiresAt = Date.now() + Number(data.expires_in_seconds || 900) * 1000;
+        lastRenewAt = Date.now();
+        sessionState = 'active';
+        lastError = '';
+        notify();
+      })
+      .catch(function (err) {
+        sessionToken = null;
+        sessionState = err && err.code === 'session_busy' ? 'busy' : 'error';
+        lastError = err && err.message ? err.message : String(err);
+        notify();
+      });
+  }
+
+  function renewSession() {
+    if (!sessionToken) return Promise.resolve();
+    lastRenewAt = Date.now();
+    return sessionRequest('renew', sessionToken)
+      .then(function (data) {
+        sessionExpiresAt = Date.now() + Number(data.expires_in_seconds || 900) * 1000;
+      })
+      .catch(function (err) {
+        // A transient network failure keeps the lease; only a 401 ends it.
+        if (err && (err.code === 'session_expired' || err.message === 'HTTP 401')) expireSession();
+      });
+  }
+
+  function releaseSession() {
+    if (!sessionToken) return;
+    const token = sessionToken;
+    sessionToken = null;
+    sessionState = 'released';
+    fetch(SESSION_URL, {
+      method: 'POST',
+      keepalive: true,
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'release', token: token })
+    }).catch(function () { /* page is closing; nothing to recover */ });
+  }
+
   function adopt(payload, broadcast) {
     if (!payload || typeof payload !== 'object') return;
     const nextRevision = Number(payload.revision) || 0;
@@ -135,9 +245,11 @@
 
   function poll() {
     if (inflight) return inflight;
-    const headers = etag ? { 'If-None-Match': etag } : {};
+    const headers = sessionHeaders();
+    if (etag) headers['If-None-Match'] = etag;
     inflight = fetch(LATEST_URL, { cache: 'no-store', headers: headers })
       .then(async function (response) {
+        if (response.status === 401) { expireSession(); return; }
         const responseEtag = response.headers && response.headers.get
           ? response.headers.get('ETag')
           : null;
@@ -167,6 +279,12 @@
 
   function tick() {
     if (document.hidden) return;
+    if (sessionState === 'new' || sessionState === 'expired' || sessionState === 'error') return;
+    if (sessionState === 'busy') {
+      if (Date.now() - lastSessionTryAt >= SESSION_RETRY_MS) acquireSession();
+      return;
+    }
+    if (sessionState === 'active' && Date.now() - lastRenewAt >= SESSION_RENEW_MS) renewSession();
     if (!hasLease() && !tryElect()) {
       // Without BroadcastChannel, non-leader tabs still see shared snapshots.
       if (!channel) adoptCached();
@@ -214,8 +332,9 @@
     const inflightKey = key + '|' + (since === null ? 'new' : String(since));
     if (historyInflight.has(inflightKey)) return historyInflight.get(inflightKey);
 
-    const request = fetch(url, { cache: 'no-store' })
+    const request = fetch(url, { cache: 'no-store', headers: sessionHeaders() })
       .then(async function (response) {
+        if (response.status === 401) { expireSession(); throw new Error('session_expired'); }
         if (!response.ok) throw new Error('HTTP ' + response.status);
         const payload = await response.json();
         if (since === null) {
@@ -264,8 +383,17 @@
       if (document.hidden) releaseLease();
       else tick();
     });
-    window.addEventListener('pagehide', releaseLease);
+    window.addEventListener('pagehide', function () { releaseLease(); releaseSession(); });
+    window.addEventListener('beforeunload', releaseSession);
+    window.addEventListener('pageshow', function (event) {
+      if (event.persisted && sessionState === 'released') {
+        sessionState = 'new';
+        acquireSession();
+        tick();
+      }
+    });
     timer = setInterval(tick, POLL_MS);
+    acquireSession();
     tick();
   }
 
@@ -276,6 +404,7 @@
     history: history,
     cachedHistory: cachedHistory,
     mergeHistory: mergeHistory,
+    releaseSession: releaseSession,
     get state() { return snapshot(); }
   };
 })();

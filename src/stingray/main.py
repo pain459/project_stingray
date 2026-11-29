@@ -15,7 +15,7 @@ import threading
 import time
 from pathlib import Path
 
-from stingray.api.server import ApiState, start_api_server
+from stingray.api.server import ApiState, SessionManager, start_api_server
 from stingray.core.config import AppConfig, load_config
 from stingray.core.errors import ConfigError, SensorInitError
 from stingray.core.latest_readings import LatestReadings
@@ -206,6 +206,7 @@ def run(config: AppConfig, *, duration_seconds: float | None = None) -> int:
         summaries_path=config.summary.path,
         refresher=refresher,
         deploy=deploy,
+        sessions=SessionManager(),
     )
     api_server = start_api_server(config.api.host, config.api.port, api_state)
 

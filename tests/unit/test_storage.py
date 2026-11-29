@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -39,6 +40,19 @@ def storage_dir(tmp_path: Path) -> Path:
     d = tmp_path / "parquet"
     d.mkdir()
     return d
+
+
+@pytest.fixture(autouse=True)
+def _clear_validated_file_cache() -> Iterator[None]:
+    from stingray.storage import parquet_store
+
+    def clear() -> None:
+        with parquet_store._validated_files_lock:
+            parquet_store._validated_files.clear()
+
+    clear()
+    yield
+    clear()
 
 
 class TestWriter:
@@ -305,6 +319,91 @@ class TestRetention:
         deleted = apply_retention(storage_dir, retention_days=30)
         assert deleted == 0
         assert ParquetQuery(storage_dir).count() == 1
+
+
+class TestPartitionPruning:
+    def test_usable_files_prunes_old_day_partitions(self, storage_dir: Path) -> None:
+        writer = ParquetWriter(storage_dir)
+        old = utc_now() - timedelta(days=10)
+        new = utc_now()
+        writer.add(_measurement(observed=old, value=1.0))
+        writer.add(_measurement(observed=new, value=2.0))
+        writer.flush()
+
+        pq = ParquetQuery(storage_dir)
+        assert len(pq._usable_files()) == 2
+        recent = pq._usable_files(start=new - timedelta(hours=1))
+        assert len(recent) == 1
+        assert f"day={new.day:02d}" in recent[0]
+        assert old.date() != new.date()
+
+    def test_range_prunes_future_day_partitions(self, storage_dir: Path) -> None:
+        writer = ParquetWriter(storage_dir)
+        now = utc_now()
+        writer.add(_measurement(observed=now, value=1.0))
+        writer.add(_measurement(observed=now + timedelta(days=2), value=2.0))
+        writer.flush()
+
+        pq = ParquetQuery(storage_dir)
+        assert pq.count() == 2
+        assert len(pq._usable_files(end=now + timedelta(hours=1))) == 1
+        assert [row["value"] for row in pq.range(end=now + timedelta(hours=1))] == [1.0]
+
+    def test_latest_ignores_stale_partition(self, storage_dir: Path) -> None:
+        writer = ParquetWriter(storage_dir)
+        old = utc_now() - timedelta(days=10)
+        writer.add(_measurement(observed=old, value=1.0))
+        writer.add(_measurement(observed=utc_now(), value=2.0))
+        writer.flush()
+
+        rows = ParquetQuery(storage_dir).latest()
+        assert len(rows) == 1
+        assert rows[0]["value"] == 2.0
+
+
+class TestValidatedFileCache:
+    def test_unchanged_files_are_not_revalidated(
+        self, storage_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        writer = ParquetWriter(storage_dir)
+        writer.add(_measurement(value=1.0))
+        writer.flush()
+
+        real_check = ParquetQuery._is_usable_parquet
+        checked: list[str] = []
+
+        def counting(path: str) -> bool:
+            checked.append(path)
+            return real_check(path)
+
+        monkeypatch.setattr(ParquetQuery, "_is_usable_parquet", staticmethod(counting))
+        pq = ParquetQuery(storage_dir)
+        assert pq.count() == 1
+        assert checked
+        first_pass = len(checked)
+        assert pq.count() == 1
+        assert len(checked) == first_pass
+
+    def test_new_file_is_validated_after_cache(
+        self, storage_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        pq = ParquetQuery(storage_dir)
+        assert pq._usable_files() == []
+
+        real_check = ParquetQuery._is_usable_parquet
+        checked: list[str] = []
+
+        def counting(path: str) -> bool:
+            checked.append(path)
+            return real_check(path)
+
+        monkeypatch.setattr(ParquetQuery, "_is_usable_parquet", staticmethod(counting))
+        writer = ParquetWriter(storage_dir, batch_size=1)
+        writer.add(_measurement(value=3.0))
+        assert len(pq._usable_files()) == 1
+        assert len(checked) == 1
+        assert pq.count() == 1
+        assert len(checked) == 1
 
 
 class TestFaultInjection:

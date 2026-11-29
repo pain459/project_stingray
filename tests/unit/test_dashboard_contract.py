@@ -28,6 +28,33 @@ def test_history_url_appends_to_existing_query_string() -> None:
     assert "HISTORY_URL + '?metric='" not in store
 
 
+def test_single_browser_session_lifecycle() -> None:
+    store = _js("store.js")
+    html = (_STATIC / "index.html").read_text(encoding="utf-8")
+    css = (_STATIC / "css/main.css").read_text(encoding="utf-8")
+
+    assert "const SESSION_URL = '/api/session'" in store
+    assert "const SESSION_RENEW_MS = 60000" in store
+    assert "'X-Stingray-Session': sessionToken" in store
+    assert "keepalive: true" in store
+    assert "action: 'release', token: token" in store
+    assert "window.addEventListener('pagehide'" in store
+    assert "window.addEventListener('beforeunload', releaseSession)" in store
+    assert "if (response.status === 401) { expireSession(); return; }" in store
+    assert 'id="sessionNotice"' in html
+    assert ".session-notice[hidden]{display:none}" in css
+
+
+def test_history_defaults_to_one_hour() -> None:
+    history = _js("history.js")
+    html = (_STATIC / "index.html").read_text(encoding="utf-8")
+
+    assert "hours: 1," in history
+    assert 'data-hours="1" class="active"' in html
+    assert 'data-hours="24" onclick' in html
+    assert "PM2.5 — last 1 hour" in html
+
+
 def test_widgets_do_not_fetch_datapoints_directly() -> None:
     for name in ("app.js", "live.js", "history.js"):
         assert "fetch(" not in _js(name), name
@@ -87,9 +114,9 @@ def test_script_tags_are_ordered_and_cache_bumped() -> None:
     html = (_STATIC / "index.html").read_text(encoding="utf-8")
     scripts = [line.split('"')[1] for line in html.splitlines() if '<script src="js/' in line]
     assert scripts == [
-        "js/store.js?v=2",
+        "js/store.js?v=3",
         "js/chart.js?v=9",
-        "js/history.js?v=13",
+        "js/history.js?v=14",
         "js/live.js?v=14",
         "js/summary.js?v=12",
         "js/deploy.js?v=3",

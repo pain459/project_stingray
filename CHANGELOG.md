@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.17] - 2026-11-29
+
+### Added
+- Server-enforced single browser session: `POST /api/session` acquire/renew/release,
+  one global token, 15-minute idle expiry, and `X-Stingray-Session` on datapoints
+  endpoints. Health, dashboard HTML and static assets stay open. Closing or
+  reloading the page releases the session immediately.
+- `scripts/compact_parquet.py`, shipped in the arm64 release, merges tiny chunks
+  into one verified file per day, fsyncs the result and moves originals into
+  `/mnt/stingray/archive/compact-<timestamp>/`. Dry run by default; `--apply`
+  writes. Never deletes data.
+
+### Changed
+- Datapoint reads prune Hive day partitions to the query window and cache validated
+  filenames per day for 30 s, so one query no longer enumerates every historical
+  chunk. This removes the ~26 s `mode=latest` stall that froze the browser while
+  the TFT stayed fresh.
+- Trend/history chart defaults to 1 hour instead of 24 hours to reduce load.
+
+### Fixed
+- Browser polling no longer queues unbounded hung datapoints requests: expired or
+  busy sessions are reported in a dashboard notice instead of silently showing
+  stale values.
+
 ## [0.2.16] - 2026-11-28
 
 ### Fixed

@@ -25,6 +25,8 @@
   </div>
 </header>
 
+<div class="session-notice" id="sessionNotice" role="status" hidden></div>
+
 <section class="hero panel span-12" aria-label="Primary readings">
   <article class="hero-cell">
     <div class="hero-label">PM2.5<span class="metric-sub">fine particulate</span></div>
@@ -97,16 +99,16 @@
   <div class="control-group">
     <span class="control-label">Range</span>
     <div class="selector selector--range" id="rangeSelector">
-      <button type="button" data-hours="1" onclick="window.selectRange(1)">1h</button>
+      <button type="button" data-hours="1" class="active" onclick="window.selectRange(1)">1h</button>
       <button type="button" data-hours="6" onclick="window.selectRange(6)">6h</button>
-      <button type="button" data-hours="24" class="active" onclick="window.selectRange(24)">24h</button>
+      <button type="button" data-hours="24" onclick="window.selectRange(24)">24h</button>
       <button type="button" data-hours="168" onclick="window.selectRange(168)">7d</button>
       <button type="button" data-hours="720" onclick="window.selectRange(720)">30d</button>
     </div>
   </div>
 
   <div class="history-head">
-    <div class="history-title" id="historyTitle">PM2.5 — last 24 hours</div>
+    <div class="history-title" id="historyTitle">PM2.5 — last 1 hour</div>
     <div class="history-meta" id="historyMeta">Loading history...</div>
   </div>
   <div class="chart-wrap">
@@ -199,13 +201,13 @@
     <h2>API cadence</h2>
     <span class="panel-hint">Browser-owned polling</span>
   </div>
-  <div class="api-note">/api/live → every 5 s · /api/health → every 30 s · /api/history?metric=pm2_5_ug_m3&hours=24 → time-range history · /api/summaries/latest → hourly summary · POST /api/summaries/refresh → on-demand summary (10 min cooldown) · POST /api/deploy and POST /api/deploy/force → release deployment · /api/deploy/status → last deploy result</div>
+  <div class="api-note">POST /api/session → single 15-minute viewer session · /api/datapoints?mode=latest → every 5 s with X-Stingray-Session · /api/health → every 30 s · /api/datapoints?mode=history&metric=pm2_5_ug_m3&hours=1 → time-range history (1 h default) · /api/summaries/latest → hourly summary · POST /api/summaries/refresh → on-demand summary (10 min cooldown) · POST /api/deploy and POST /api/deploy/force → release deployment · /api/deploy/status → last deploy result</div>
 </section>
 
 </div>
-<script src="js/store.js?v=2"></script>
+<script src="js/store.js?v=3"></script>
 <script src="js/chart.js?v=9"></script>
-<script src="js/history.js?v=13"></script>
+<script src="js/history.js?v=14"></script>
 <script src="js/live.js?v=14"></script>
 <script src="js/summary.js?v=12"></script>
 <script src="js/deploy.js?v=3"></script>

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from stingray.api.server import ApiState, create_api_server
+from stingray.api.server import ApiState, SessionManager, create_api_server
 from stingray.core.models import SensorId
 from stingray.core.network import NetworkInfo
 
@@ -137,6 +138,12 @@ def _state(tmp_path: Path, *, ttl: float = 5.0) -> ApiState:
     )
 
 
+def _gated_state(tmp_path: Path, *, timeout: float = 900.0) -> ApiState:
+    state = _state(tmp_path)
+    state.sessions = SessionManager(timeout_seconds=timeout)
+    return state
+
+
 def _get(
     conn: HTTPConnection,
     path: str,
@@ -146,6 +153,25 @@ def _get(
     response = conn.getresponse()
     body = response.read()
     return response.status, body, response
+
+
+def _post(
+    conn: HTTPConnection,
+    path: str,
+    payload: dict[str, object],
+    headers: dict[str, str] | None = None,
+) -> tuple[int, bytes]:
+    request_headers = {"Content-Type": "application/json"}
+    request_headers.update(headers or {})
+    conn.request("POST", path, body=json.dumps(payload), headers=request_headers)
+    response = conn.getresponse()
+    return response.status, response.read()
+
+
+def _acquire(conn: HTTPConnection) -> str:
+    status, body = _post(conn, "/api/session", {"action": "acquire"})
+    assert status == 200
+    return str(json.loads(body)["token"])
 
 
 def test_latest_is_cached_before_duckdb(monkeypatch, tmp_path: Path) -> None:
@@ -246,3 +272,85 @@ def test_invalid_datapoints_requests(monkeypatch, tmp_path: Path) -> None:
     assert status2 == 400
     assert json.loads(body)["error"] == "metric is required"
     assert _FakeQuery.latest_calls == 0
+
+
+class TestSingleBrowserSession:
+    def test_datapoints_requires_session_token(self, monkeypatch, tmp_path: Path) -> None:
+        monkeypatch.setattr("stingray.api.server.ParquetQuery", _FakeQuery)
+        with _client(_gated_state(tmp_path)) as conn:
+            status, body, _ = _get(conn, "/api/datapoints?mode=latest")
+            assert status == 401
+            assert json.loads(body)["error"] == "session_required"
+
+            status, acquire_body = _post(conn, "/api/session", {"action": "acquire"})
+            assert status == 200
+            acquire = json.loads(acquire_body)
+            assert acquire["timeout_seconds"] == 900
+            token = acquire["token"]
+
+            status, body, _ = _get(
+                conn, "/api/datapoints?mode=latest", {"X-Stingray-Session": token}
+            )
+        assert status == 200
+        assert json.loads(body)["datapoints"][0]["metric"] == "pm2_5_ug_m3"
+        assert _FakeQuery.latest_calls == 1
+
+    def test_history_requires_session_token(self, monkeypatch, tmp_path: Path) -> None:
+        monkeypatch.setattr("stingray.api.server.ParquetQuery", _FakeQuery)
+        path = "/api/datapoints?mode=history&metric=pm2_5_ug_m3&hours=1&limit=2"
+        with _client(_gated_state(tmp_path)) as conn:
+            status, body, _ = _get(conn, path)
+            assert status == 401
+            token = _acquire(conn)
+            status, body, _ = _get(conn, path, {"X-Stingray-Session": token})
+        assert status == 200
+        assert json.loads(body)["mode"] == "history"
+
+    def test_only_one_session_and_release_frees_it(self, tmp_path: Path) -> None:
+        with _client(_gated_state(tmp_path)) as conn:
+            first = _acquire(conn)
+            status, body = _post(conn, "/api/session", {"action": "acquire"})
+            assert status == 409
+            assert json.loads(body)["error"] == "session_busy"
+
+            status, body = _post(conn, "/api/session", {"action": "release", "token": first})
+            assert status == 200
+            assert json.loads(body)["released"] is True
+
+            second = _acquire(conn)
+            assert second != first
+            status, _, _ = _get(conn, "/api/datapoints?mode=latest", {"X-Stingray-Session": first})
+            assert status == 401
+
+    def test_renew_extends_lease_and_expiry_blocks(self, monkeypatch, tmp_path: Path) -> None:
+        monkeypatch.setattr("stingray.api.server.ParquetQuery", _FakeQuery)
+        with _client(_gated_state(tmp_path, timeout=1.0)) as conn:
+            token = _acquire(conn)
+            time.sleep(0.6)
+            status, body = _post(conn, "/api/session", {"action": "renew", "token": token})
+            assert status == 200
+            assert 0 < json.loads(body)["expires_in_seconds"] <= 1
+
+            time.sleep(0.6)
+            status, _, _ = _get(conn, "/api/datapoints?mode=latest", {"X-Stingray-Session": token})
+            assert status == 200
+
+            time.sleep(1.1)
+            status, body, _ = _get(
+                conn, "/api/datapoints?mode=latest", {"X-Stingray-Session": token}
+            )
+            assert status == 401
+            status, body = _post(conn, "/api/session", {"action": "renew", "token": token})
+            assert status == 401
+            assert json.loads(body)["error"] == "session_expired"
+
+    def test_health_static_and_dashboard_stay_open(self, tmp_path: Path) -> None:
+        with _client(_gated_state(tmp_path)) as conn:
+            status, _, _ = _get(conn, "/api/health")
+            assert status == 200
+            status, _, _ = _get(conn, "/")
+            assert status == 200
+            status, _, _ = _get(conn, "/js/store.js?v=3")
+            assert status == 200
+            status, _, _ = _get(conn, "/api/datapoints?mode=latest")
+            assert status == 401

@@ -33,7 +33,7 @@
   };
 
   window.HIST = {
-    metric: 'pm2_5_ug_m3', hours: 24, samples: [], label: 'PM2.5', unit: 'µg/m³', decimals: 1,
+    metric: 'pm2_5_ug_m3', hours: 1, samples: [], label: 'PM2.5', unit: 'µg/m³', decimals: 1,
     stats: null, loaded: false, nextCursor: null, lastLoad: 0, error: '', requestSeq: 0,
     viewStart: 0, viewEnd: 1,
     dragging: false, dragStartX: 0, dragEndX: 0,

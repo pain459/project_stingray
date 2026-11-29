@@ -26,8 +26,9 @@ import json
 import logging
 import os
 import threading
+import time
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -217,6 +218,15 @@ _EMPTY_TABLE_REF = """(
 )"""
 
 
+# Validated Parquet filenames are cached per day partition. The writer adds a
+# new chunk every few seconds; statting and magic-checking every file on every
+# API poll is what made the dashboard stall. Cached days are revalidated after
+# this idle TTL; newly added chunks are validated on the next query.
+_VALIDATED_FILE_TTL_SECONDS = 30.0
+_validated_files_lock = threading.Lock()
+_validated_files: dict[str, dict[str, tuple[float, set[str]]]] = {}
+
+
 def _sql_string_list(values: list[str]) -> str:
     """Render a DuckDB list of SQL string literals."""
     return "[" + ", ".join("'" + value.replace("'", "''") + "'" for value in values) + "]"
@@ -243,34 +253,99 @@ class ParquetQuery:
     def _connect(self) -> duckdb.DuckDBPyConnection:
         return connect_read_limited()
 
-    def _usable_files(self) -> list[str]:
-        """Return Parquet files safe to hand to DuckDB.
+    @staticmethod
+    def _is_usable_parquet(path: str) -> bool:
+        """Check Parquet magic at both ends without reading the whole file."""
+        try:
+            if os.stat(path).st_size < 8:
+                return False
+            with open(path, "rb") as fh:
+                if fh.read(4) != b"PAR1":
+                    return False
+                fh.seek(-4, os.SEEK_END)
+                return fh.read(4) == b"PAR1"
+        except OSError:
+            return False
 
-        An unclean shutdown can leave a renamed but empty/truncated chunk.
-        A single such file aborts every query, so skip files without valid
-        Parquet magic at both ends.
+    def _usable_files(
+        self,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> list[str]:
+        """Return usable Parquet files, pruning partitions outside [start, end].
+
+        Day directories are Hive partitions named after the UTC observation
+        date, so a bounded query only needs the days it overlaps. Validated
+        filenames are cached per day: unchanged chunks are never statted or
+        magic-checked again until that day's cache entry expires, while new
+        chunks are validated on the next query.
         """
+        base = self._base_dir
+        if not base.exists():
+            return []
+        start_day = start.astimezone(UTC).date() if start is not None else None
+        end_day = end.astimezone(UTC).date() if end is not None else None
+        now = time.monotonic()
+        base_key = str(base)
+        with _validated_files_lock:
+            cached = dict(_validated_files.get(base_key, {}))
+
         files: list[str] = []
-        if not self._base_dir.exists():
-            return files
-        for path in self._base_dir.glob("**/*.parquet"):
-            try:
-                if path.stat().st_size < 8:
-                    continue
-                with path.open("rb") as fh:
-                    if fh.read(4) != b"PAR1":
-                        continue
-                    fh.seek(-4, os.SEEK_END)
-                    if fh.read(4) != b"PAR1":
-                        continue
-            except OSError:
+        updates: dict[str, tuple[float, set[str]]] = {}
+        for year_dir in base.glob("year=*"):
+            if not year_dir.is_dir():
                 continue
-            files.append(str(path))
+            try:
+                year = int(year_dir.name.split("=", 1)[1])
+            except ValueError:
+                continue
+            for month_dir in year_dir.glob("month=*"):
+                if not month_dir.is_dir():
+                    continue
+                try:
+                    month = int(month_dir.name.split("=", 1)[1])
+                except ValueError:
+                    continue
+                for day_dir in month_dir.glob("day=*"):
+                    if not day_dir.is_dir():
+                        continue
+                    try:
+                        day = int(day_dir.name.split("=", 1)[1])
+                        partition_day = date(year, month, day)
+                    except ValueError:
+                        continue
+                    if start_day is not None and partition_day < start_day:
+                        continue
+                    if end_day is not None and partition_day > end_day:
+                        continue
+                    day_key = f"{year_dir.name}/{month_dir.name}/{day_dir.name}"
+                    entry = cached.get(day_key)
+                    known: set[str] = set()
+                    stamp = now
+                    if entry is not None and now - entry[0] < _VALIDATED_FILE_TTL_SECONDS:
+                        known = entry[1]
+                        stamp = entry[0]
+                    valid: set[str] = set()
+                    try:
+                        entries = list(os.scandir(day_dir))
+                    except OSError:
+                        continue
+                    for item in entries:
+                        if not item.name.endswith(".parquet") or not item.is_file():
+                            continue
+                        if item.name in known or self._is_usable_parquet(item.path):
+                            valid.add(item.name)
+                            files.append(item.path)
+                    updates[day_key] = (stamp, valid)
+
+        with _validated_files_lock:
+            day_cache = _validated_files.setdefault(base_key, {})
+            day_cache.update(updates)
         return files
 
-    def _table_ref(self) -> str:
-        """Return the DuckDB table reference for all usable Parquet files."""
-        files = self._usable_files()
+    def _table_ref(self, start: datetime | None = None, end: datetime | None = None) -> str:
+        """Return the DuckDB table reference for usable Parquet files."""
+        files = self._usable_files(start=start, end=end)
         if not files:
             return _EMPTY_TABLE_REF
         return f"read_parquet({_sql_string_list(files)}, hive_partitioning=true)"
@@ -285,7 +360,8 @@ class ParquetQuery:
         """
         con = self._connect()
         try:
-            cutoff = (datetime.now(UTC) - timedelta(hours=2)).timestamp()
+            cutoff_dt = datetime.now(UTC) - timedelta(hours=2)
+            cutoff = cutoff_dt.timestamp()
             sql = f"""
                 SELECT sensor, metric, value, unit, observed_at, quality
                 FROM (
@@ -294,7 +370,7 @@ class ParquetQuery:
                                PARTITION BY sensor, metric
                                ORDER BY observed_epoch DESC
                            ) AS rn
-                    FROM {self._table_ref()}
+                    FROM {self._table_ref(start=cutoff_dt)}
                     WHERE observed_epoch >= ?
             """
             params: list[Any] = [cutoff]
@@ -334,7 +410,7 @@ class ParquetQuery:
             sql = f"""
                 SELECT sensor, metric, value, unit, observed_at,
                        observed_epoch, quality
-                FROM {self._table_ref()}
+                FROM {self._table_ref(start=start, end=end)}
                 WHERE 1=1
             """
             params: list[Any] = []
@@ -409,7 +485,7 @@ class ParquetQuery:
                     MIN(value) AS min_val,
                     MAX(value) AS max_val,
                     COUNT(*) AS cnt
-                FROM {self._table_ref()}
+                FROM {self._table_ref(start=start, end=end)}
                 WHERE 1=1
             """
             params: list[Any] = []
@@ -474,8 +550,10 @@ class ParquetQuery:
         """Count measurements in the last N hours (fast, avoids full scan)."""
         con = self._connect()
         try:
-            cutoff = (datetime.now(UTC) - timedelta(hours=hours)).timestamp()
-            sql = f"SELECT COUNT(*) FROM {self._table_ref()} WHERE observed_epoch >= ?"
+            cutoff_dt = datetime.now(UTC) - timedelta(hours=hours)
+            cutoff = cutoff_dt.timestamp()
+            table_ref = self._table_ref(start=cutoff_dt)
+            sql = f"SELECT COUNT(*) FROM {table_ref} WHERE observed_epoch >= ?"
             params: list[Any] = [cutoff]
             if sensor is not None:
                 sql += " AND sensor = ?"

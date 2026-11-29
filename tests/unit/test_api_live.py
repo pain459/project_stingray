@@ -35,6 +35,7 @@ class _FakeHandler:
     _system_payload = ApiHandler._system_payload
     _summary_payload = ApiHandler._summary_payload
     _deploy_status_payload = ApiHandler._deploy_status_payload
+    _session_ok = ApiHandler._session_ok
 
     def __init__(self, state: ApiState) -> None:
         self.state = state

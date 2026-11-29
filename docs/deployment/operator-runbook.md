@@ -85,7 +85,13 @@ systemctl --failed --no-legend
 
 # 4. Is the API alive and reading hardware?
 curl -fsS http://127.0.0.1:8081/api/health
-curl -fsS http://127.0.0.1:8081/api/live | head -c 500
+# Datapoints endpoints require the single viewer session token (15 min idle expiry)
+TOKEN=$(curl -fsS -X POST -H 'Content-Type: application/json' \
+  -d '{"action":"acquire"}' http://127.0.0.1:8081/api/session \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+curl -fsS -H "X-Stingray-Session: $TOKEN" http://127.0.0.1:8081/api/live | head -c 500
+curl -fsS -X POST -H 'Content-Type: application/json' \
+  -d "{\"action\":\"release\",\"token\":\"$TOKEN\"}" http://127.0.0.1:8081/api/session
 ss -ltnp | grep 8081
 
 # 5. Is data being written?
@@ -199,11 +205,17 @@ Separate acquisition from persistence from presentation.
 # Acquisition: are reads succeeding, and is mode hardware?
 curl -fsS http://127.0.0.1:8081/api/health
 
-# Live values and their timestamps
-curl -fsS http://127.0.0.1:8081/api/live | head -c 800
+# Live values and their timestamps (acquire and release the viewer session)
+TOKEN=$(curl -fsS -X POST -H 'Content-Type: application/json' \
+  -d '{"action":"acquire"}' http://127.0.0.1:8081/api/session \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+curl -fsS -H "X-Stingray-Session: $TOKEN" http://127.0.0.1:8081/api/live | head -c 800
 
 # Historical rows actually stored
-curl -fsS 'http://127.0.0.1:8081/api/history?metric=pm2_5_ug_m3&hours=1' | head -c 400
+curl -fsS -H "X-Stingray-Session: $TOKEN" \
+  'http://127.0.0.1:8081/api/history?metric=pm2_5_ug_m3&hours=1' | head -c 400
+curl -fsS -X POST -H 'Content-Type: application/json' \
+  -d "{\"action\":\"release\",\"token\":\"$TOKEN\"}" http://127.0.0.1:8081/api/session >/dev/null
 
 # Files on disk and their modification times
 find /mnt/stingray/parquet -name '*.parquet' -printf '%TY-%Tm-%Td %TH:%TM %p\n' | sort -r | head -5
@@ -218,7 +230,7 @@ journalctl -u stingray.service --since '30 minutes ago' --no-pager | grep -i -E 
 | `mode: mock` in health | Hardware drivers were not built (wrong config or env override) | Check `systemctl cat` and `STINGRAY_MODE`; production must be `hardware` |
 | `reads_failed` climbing, `last_error` populated | Acquisition problem | [Sensor / bus errors](#sensor--bus-errors) |
 | Fresh `/api/live`, stale `/api/history` and no new Parquet files | Write path blocked | Check disk space, permissions on `/mnt/stingray/parquet`, "batch" errors in journal |
-| Fresh Parquet files, stale dashboard | Browser cache or API serving issue | Hard-refresh the page; verify the served JS version and `curl` the API directly |
+| Fresh Parquet files, fresh TFT, stale dashboard | Datapoints API too slow (too many chunks) or session busy/expired | Time `mode=latest` with a session token; check the `sessionNotice` banner; see [Slow datapoints API](#slow-datapoints-api-or-stale-dashboard-with-fresh-tft) |
 | All timestamps frozen but service active | Scheduler stalled | Journal around the last sample; check `top -H -p <pid>` for a stuck worker; restart only after capturing evidence |
 | Sensor present but no data for one metric | Per-sensor failure | Compare that sensor's counters in `/api/health`; do not use mock data as a workaround |
 
@@ -252,6 +264,52 @@ Recovery procedure (requires explicit owner approval for any file move):
 3. Verify both `mode=history` and `mode=latest` return HTTP 200.
 4. Deploy v0.2.16 or newer so future unclean shutdowns cannot recreate the
    problem. Never force deploy unless separately approved.
+
+### Slow datapoints API or stale dashboard with fresh TFT
+
+v0.2.17 prunes Parquet day partitions and caches validated filenames, but a
+store containing tens of thousands of tiny chunks still benefits from a one-time
+compaction. Confirm the diagnosis by timing the gated API on the Pi:
+
+```sh
+TOKEN=$(curl -fsS -X POST -H 'Content-Type: application/json' \
+  -d '{"action":"acquire"}' http://127.0.0.1:8081/api/session \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+curl -sS -o /dev/null -w 'total=%{time_total}s code=%{http_code}\n' \
+  -H "X-Stingray-Session: $TOKEN" \
+  'http://127.0.0.1:8081/api/datapoints?mode=latest'
+find /mnt/stingray/parquet -type f -name '*.parquet' | wc -l
+```
+
+Compaction requires explicit owner approval for the service stop and for moving
+originals. **Never delete originals.** Run it from the deployed release with the
+writer paused:
+
+```sh
+# 1. Stop the writer (approved brief downtime)
+sudo systemctl stop stingray.service
+
+# 2. Full backup before any change
+sudo cp -a /mnt/stingray/parquet \
+  "/home/ravik/stingray-parquet-backups/parquet-$(date -u +%Y%m%dT%H%M%SZ)"
+
+# 3. Dry run first: reports files/rows, changes nothing
+cd /opt/stingray/current
+.venv/bin/python scripts/compact_parquet.py \
+  --base-dir /mnt/stingray/parquet --archive-root /mnt/stingray/archive
+
+# 4. Apply: one verified chunk per day; originals moved to compact-<timestamp>/
+.venv/bin/python scripts/compact_parquet.py \
+  --base-dir /mnt/stingray/parquet --archive-root /mnt/stingray/archive --apply
+
+# 5. Restart and re-check latency and row counts
+sudo systemctl start stingray.service
+curl -fsS http://127.0.0.1:8081/api/health
+```
+
+The script refuses to overwrite an existing archive target and aborts a day on
+error without touching that day's files. If a hint of doubt remains, restore from
+the timestamped backup rather than deleting anything.
 
 ## Sensor / bus errors
 
@@ -398,9 +456,11 @@ API surface for isolating a layer:
 
 | Endpoint | Use |
 |---|---|
-| `GET /api/health` | Uptime, mode, per-sensor read counters and errors |
-| `GET /api/live` | Current measurements with `observed_at` and quality |
-| `GET /api/history?metric=<id>&hours=<n>&sensor=<id>` | Stored rows; accepts any stored metric |
+| `GET /api/health` | Uptime, mode, per-sensor read counters and errors; always open |
+| `POST /api/session` | `acquire` / `renew` / `release` the single 15-minute viewer session |
+| `GET /api/live` | Current measurements with `observed_at` and quality; requires `X-Stingray-Session` |
+| `GET /api/history?metric=<id>&hours=<n>&sensor=<id>` | Stored rows; accepts any stored metric; requires `X-Stingray-Session` |
+| `GET /api/datapoints?mode=latest\|history` | Dashboard surfaces; require `X-Stingray-Session` |
 | `GET /api/summaries`, `GET /api/summaries/latest` | Generated summaries |
 | `POST /api/summaries/refresh` | On-demand run (server-side cooldown applies) |
 | `GET /api/deploy/status` | Last deploy result |

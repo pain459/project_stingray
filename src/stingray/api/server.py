@@ -18,6 +18,8 @@ Endpoints:
     GET /api/deploy/status -> last web-triggered deploy result
     POST /api/deploy       -> deploy the latest GitHub release
     POST /api/deploy/force -> reinstall the latest release even at the same version
+    POST /api/session      -> acquire/renew/release the single browser session
+                              (datapoints endpoints require X-Stingray-Session)
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ import hashlib
 import json
 import logging
 import math
+import secrets
 import threading
 import time
 from collections.abc import Callable
@@ -62,6 +65,71 @@ _MIME_TYPES: dict[str, str] = {
 # fresh while collapsing the old ~72 DuckDB queries/min down to ~12/min.
 _SNAPSHOT_TTL_SECONDS = 5.0
 
+# Only one dashboard viewer is allowed. Its lease expires after 15 minutes
+# without renewal and is released immediately when the browser page is closed.
+_SESSION_TIMEOUT_SECONDS = 900.0
+
+
+class SessionManager:
+    """Single browser session with a fixed idle expiry.
+
+    ``None`` on ``ApiState.sessions`` disables the gate for tests; production
+    always installs one. All state is guarded by a lock because the HTTP server
+    is threaded.
+    """
+
+    def __init__(self, timeout_seconds: float = _SESSION_TIMEOUT_SECONDS) -> None:
+        self._timeout = max(1.0, float(timeout_seconds))
+        self._lock = threading.Lock()
+        self._token: str | None = None
+        self._expires_at = 0.0
+        self._client = ""
+
+    @property
+    def timeout(self) -> float:
+        return self._timeout
+
+    def _active(self) -> bool:
+        if self._token is None:
+            return False
+        if time.monotonic() < self._expires_at:
+            return True
+        self._token = None
+        self._expires_at = 0.0
+        self._client = ""
+        return False
+
+    def acquire(self, client: str) -> tuple[str | None, float]:
+        with self._lock:
+            if self._active():
+                return None, self._expires_at - time.monotonic()
+            self._token = secrets.token_urlsafe(18)
+            self._expires_at = time.monotonic() + self._timeout
+            self._client = client
+            return self._token, self._timeout
+
+    def renew(self, token: str) -> float | None:
+        with self._lock:
+            if self._token is None or token != self._token or not self._active():
+                return None
+            self._expires_at = time.monotonic() + self._timeout
+            return self._timeout
+
+    def release(self, token: str) -> bool:
+        with self._lock:
+            if self._token is None or token != self._token:
+                return False
+            self._token = None
+            self._expires_at = 0.0
+            self._client = ""
+            return True
+
+    def valid(self, token: str | None) -> bool:
+        if not token:
+            return False
+        with self._lock:
+            return self._active() and token == self._token
+
 
 class ApiState:
     """Shared state passed to the API handler.
@@ -84,6 +152,7 @@ class ApiState:
         refresher: SummaryRefresher | None = None,
         deploy: DeployControl | None = None,
         snapshot_ttl_seconds: float = _SNAPSHOT_TTL_SECONDS,
+        sessions: SessionManager | None = None,
     ) -> None:
         self.scheduler = scheduler
         self.db_path = db_path
@@ -93,6 +162,7 @@ class ApiState:
         self.summaries_path = Path(summaries_path) if summaries_path is not None else None
         self.refresher = refresher
         self.deploy = deploy
+        self.sessions = sessions
         self.snapshot_ttl_seconds = max(0.0, float(snapshot_ttl_seconds))
         self._snapshot_lock = threading.RLock()
         self._snapshot_cache: dict[str, Any] | None = None
@@ -264,8 +334,79 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._serve_deploy(force=False)
         elif path == "/api/deploy/force":
             self._serve_deploy(force=True)
+        elif path == "/api/session":
+            self._serve_session()
         else:
             _json_response(self, 404, {"error": "not found"})
+
+    def _read_json_body(self) -> dict[str, Any]:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return {}
+        if length <= 0 or length > 4096:
+            return {}
+        try:
+            value = json.loads(self.rfile.read(length))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def _session_token(self) -> str | None:
+        return self.headers.get("X-Stingray-Session")
+
+    def _session_ok(self) -> bool:
+        sessions = self.state.sessions
+        if sessions is None:
+            return True
+        if sessions.valid(self._session_token()):
+            return True
+        _json_response(
+            self,
+            401,
+            {"error": "session_required", "message": "Reload the dashboard to acquire a session"},
+        )
+        return False
+
+    def _serve_session(self) -> None:
+        sessions = self.state.sessions
+        if sessions is None:
+            _json_response(self, 200, {"session_disabled": True})
+            return
+        body = self._read_json_body()
+        action = str(body.get("action", "")).lower()
+        token = str(body.get("token") or self._session_token() or "")
+        if action == "acquire":
+            new_token, remaining = sessions.acquire(self.client_address[0])
+            if new_token is None:
+                _json_response(
+                    self,
+                    409,
+                    {"error": "session_busy", "retry_after_seconds": max(1, int(remaining))},
+                )
+                return
+            _json_response(
+                self,
+                200,
+                {
+                    "token": new_token,
+                    "timeout_seconds": int(sessions.timeout),
+                    "expires_in_seconds": int(remaining),
+                },
+            )
+            return
+        if action == "renew":
+            renewed = sessions.renew(token)
+            if renewed is None:
+                _json_response(self, 401, {"error": "session_expired"})
+                return
+            _json_response(self, 200, {"expires_in_seconds": int(renewed)})
+            return
+        if action == "release":
+            sessions.release(token)
+            _json_response(self, 200, {"released": True})
+            return
+        _json_response(self, 400, {"error": "unknown session action", "action": action})
 
     def _serve_dashboard(self) -> None:
         try:
@@ -302,6 +443,8 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def _serve_datapoints(self, query: dict[str, list[str]]) -> None:
         """One API surface; query parameters select the payload shape."""
+        if not self._session_ok():
+            return
         mode = query.get("mode", ["latest"])[0].lower()
         if mode == "latest":
             self._serve_datapoints_latest()
@@ -463,6 +606,8 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def _serve_live(self) -> None:
         """Legacy alias for clients still calling /api/live."""
+        if not self._session_ok():
+            return
         payload = self._latest_payload()
         _json_response(
             self,
@@ -477,6 +622,8 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def _serve_history(self, query: dict[str, list[str]]) -> None:
         """Legacy alias for clients still calling /api/history."""
+        if not self._session_ok():
+            return
         try:
             payload = self._history_payload(query)
         except ValueError as exc:

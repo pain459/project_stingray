@@ -26,6 +26,9 @@ echo "==> Staging release at $TARGET"
 mkdir -p "$TARGET" "$DIST"
 cp -a "$SRC/src" "$SRC/config" "$SRC/deploy" \
   "$SRC/pyproject.toml" "$SRC/uv.lock" "$SRC/README.md" "$TARGET/"
+# Ship the offline compaction tool so operators can run it from the deployed venv.
+mkdir -p "$TARGET/scripts"
+cp "$SRC/scripts/compact_parquet.py" "$TARGET/scripts/"
 printf '%s\n' "$VERSION" > "$TARGET/VERSION"
 printf '%s\n' "$BUILD_SHA" > "$TARGET/BUILD_SHA"
 

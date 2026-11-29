@@ -1,3 +1,4 @@
+# Gotcha - project_stingray - Parquet File Count Makes Datapoints API Stall (note:ie4owmotu8mxbn7ggjsj) — 23k tiny chunks made latest() take 26s; browser polls every 5s so dashboard froze while TFT stayed fresh; checkpoint note:shs0wjk1gs9uwn7xye8x
 # Open Notebook hot-set index (project_stingray)
 # Updated 2026-11-28, release v0.2.16 = 2f4986a; Pi runs 0.2.16 / 2f4986a... with local browser clock, double-buffered chart, flat neon logo, full-window cold history, summary min/max plus manual-run source, browser-derived gas quality states/trends, chart gap breaks, UUID Parquet chunk names that prevent restart overwrite, and durable fsynced writes plus damaged-chunk-tolerant reads; service active, dashboard 200. Historical 03:31:56-05:15:36 UTC data loss remains and is not recoverable from available backups.
 # Dashboard live on Pi: http://192.168.68.53:8081/ (port 8081, hardware mode, genuine data).
