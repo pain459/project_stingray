@@ -5,7 +5,7 @@
 # Updated 2026-11-28, release v0.2.16 = 2f4986a; Pi runs 0.2.16 / 2f4986a... with local browser clock, double-buffered chart, flat neon logo, full-window cold history, summary min/max plus manual-run source, browser-derived gas quality states/trends, chart gap breaks, UUID Parquet chunk names that prevent restart overwrite, and durable fsynced writes plus damaged-chunk-tolerant reads; service active, dashboard 200. Historical 03:31:56-05:15:36 UTC data loss remains and is not recoverable from available backups.
 # Dashboard live on Pi: http://192.168.68.53:8081/ (port 8081, hardware mode, genuine data).
 # All four sensors online: SHT45, SCD4X, SGP41, SPS30 on /dev/i2c-1.
-# Pi host telemetry enabled as pi:cpu_temperature_c (30s cadence), separate from ambient temperature. # codemap note:1k3u6dipbo4smx73jzz9
+# Pi host telemetry enabled as pi:cpu_temperature_c (30s cadence), separate from ambient temperature; side-cooling validation recorded 2026-11-29 (post-cooling peak 56.5 C vs 70-81 C before). # codemap note:1k3u6dipbo4smx73jzz9
 #
 # Gotcha - project_stingray - Parquet Rename Without fsync Leaves Zero-Byte Files After Power Loss (note:gzmm2r67acbxyvsp30m7) — an unclean shutdown right after rename left four 0-byte UUID chunks that broke history/latest APIs; quarantined with owner approval; fixed in v0.2.16 with file+directory fsync and read-side skipping.
 # Architecture / reference
