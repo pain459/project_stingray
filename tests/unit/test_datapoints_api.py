@@ -322,24 +322,30 @@ class TestSingleBrowserSession:
             status, _, _ = _get(conn, "/api/datapoints?mode=latest", {"X-Stingray-Session": first})
             assert status == 401
 
-    def test_renew_extends_lease_and_expiry_blocks(self, monkeypatch, tmp_path: Path) -> None:
+    def test_fixed_lease_does_not_extend_and_expires(self, monkeypatch, tmp_path: Path) -> None:
         monkeypatch.setattr("stingray.api.server.ParquetQuery", _FakeQuery)
-        with _client(_gated_state(tmp_path, timeout=1.0)) as conn:
+        with _client(_gated_state(tmp_path, timeout=2.0)) as conn:
             token = _acquire(conn)
-            time.sleep(0.6)
+            time.sleep(0.7)
             status, body = _post(conn, "/api/session", {"action": "renew", "token": token})
             assert status == 200
-            assert 0 < json.loads(body)["expires_in_seconds"] <= 1
+            first_remaining = json.loads(body)["expires_in_seconds"]
+            assert 1 <= first_remaining <= 2
 
-            time.sleep(0.6)
-            status, _, _ = _get(conn, "/api/datapoints?mode=latest", {"X-Stingray-Session": token})
+            # A renew must only report time left; it cannot extend the lease.
+            time.sleep(0.7)
+            status, body = _post(conn, "/api/session", {"action": "renew", "token": token})
             assert status == 200
+            second_remaining = json.loads(body)["expires_in_seconds"]
+            assert 0 <= second_remaining < first_remaining
 
-            time.sleep(1.1)
+            time.sleep(0.8)
             status, body, _ = _get(
                 conn, "/api/datapoints?mode=latest", {"X-Stingray-Session": token}
             )
             assert status == 401
+            assert json.loads(body)["error"] == "session_required"
+
             status, body = _post(conn, "/api/session", {"action": "renew", "token": token})
             assert status == 401
             assert json.loads(body)["error"] == "session_expired"

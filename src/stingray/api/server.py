@@ -18,8 +18,9 @@ Endpoints:
     GET /api/deploy/status -> last web-triggered deploy result
     POST /api/deploy       -> deploy the latest GitHub release
     POST /api/deploy/force -> reinstall the latest release even at the same version
-    POST /api/session      -> acquire/renew/release the single browser session
-                              (datapoints endpoints require X-Stingray-Session)
+    POST /api/session      -> acquire / renew (time left only) / release the one
+                              fixed 15-minute browser session (datapoints
+                              endpoints require X-Stingray-Session)
 """
 
 from __future__ import annotations
@@ -65,13 +66,13 @@ _MIME_TYPES: dict[str, str] = {
 # fresh while collapsing the old ~72 DuckDB queries/min down to ~12/min.
 _SNAPSHOT_TTL_SECONDS = 5.0
 
-# Only one dashboard viewer is allowed. Its lease expires after 15 minutes
-# without renewal and is released immediately when the browser page is closed.
+# Only one dashboard viewer is allowed. Its lease lasts a fixed 15 minutes
+# from acquisition and is released immediately when the browser page closes.
 _SESSION_TIMEOUT_SECONDS = 900.0
 
 
 class SessionManager:
-    """Single browser session with a fixed idle expiry.
+    """Single browser session with a fixed, non-renewable 15-minute lease.
 
     ``None`` on ``ApiState.sessions`` disables the gate for tests; production
     always installs one. All state is guarded by a lock because the HTTP server
@@ -109,11 +110,11 @@ class SessionManager:
             return self._token, self._timeout
 
     def renew(self, token: str) -> float | None:
+        """Report the remaining time; a fixed lease can never be extended."""
         with self._lock:
             if self._token is None or token != self._token or not self._active():
                 return None
-            self._expires_at = time.monotonic() + self._timeout
-            return self._timeout
+            return max(0.0, self._expires_at - time.monotonic())
 
     def release(self, token: str) -> bool:
         with self._lock:

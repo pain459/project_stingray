@@ -60,7 +60,7 @@ checksum-matched assets. Parquet chunks use UUID names and are fsynced before
 and after rename; read queries skip damaged chunks so one bad file cannot break
 the history API. v0.2.17 adds partition-pruned reads, an offline compaction tool
 (`scripts/compact_parquet.py`, dry run by default), a 1-hour history default and
-a single server-enforced browser session (15-minute idle expiry, released when
+a single server-enforced browser session (fixed 15-minute lease, released when
 the page closes). `/api/health`, the dashboard HTML and static assets stay open;
 datapoints endpoints require the `X-Stingray-Session` token from
 `POST /api/session`. See

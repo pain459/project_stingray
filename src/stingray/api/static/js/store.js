@@ -15,7 +15,6 @@
   const SESSION_URL = '/api/session';
   const POLL_MS = 5000;
   const LEASE_MS = 15000;
-  const SESSION_RENEW_MS = 60000;
   const SESSION_RETRY_MS = 30000;
   const RETRY_CAP_MS = 60000;
   const HISTORY_TTL_MS = 300000;
@@ -34,7 +33,6 @@
   let sessionToken = null;
   let sessionState = 'new';
   let sessionExpiresAt = 0;
-  let lastRenewAt = 0;
   let lastSessionTryAt = 0;
   let lastError = '';
   let failures = 0;
@@ -180,7 +178,6 @@
         }
         sessionToken = data.token;
         sessionExpiresAt = Date.now() + Number(data.expires_in_seconds || 900) * 1000;
-        lastRenewAt = Date.now();
         sessionState = 'active';
         lastError = '';
         notify();
@@ -190,19 +187,6 @@
         sessionState = err && err.code === 'session_busy' ? 'busy' : 'error';
         lastError = err && err.message ? err.message : String(err);
         notify();
-      });
-  }
-
-  function renewSession() {
-    if (!sessionToken) return Promise.resolve();
-    lastRenewAt = Date.now();
-    return sessionRequest('renew', sessionToken)
-      .then(function (data) {
-        sessionExpiresAt = Date.now() + Number(data.expires_in_seconds || 900) * 1000;
-      })
-      .catch(function (err) {
-        // A transient network failure keeps the lease; only a 401 ends it.
-        if (err && (err.code === 'session_expired' || err.message === 'HTTP 401')) expireSession();
       });
   }
 
@@ -284,7 +268,11 @@
       if (Date.now() - lastSessionTryAt >= SESSION_RETRY_MS) acquireSession();
       return;
     }
-    if (sessionState === 'active' && Date.now() - lastRenewAt >= SESSION_RENEW_MS) renewSession();
+    // The server lease is fixed at 15 minutes from acquisition; never renew it.
+    if (sessionState === 'active' && Date.now() >= sessionExpiresAt) {
+      expireSession();
+      return;
+    }
     if (!hasLease() && !tryElect()) {
       // Without BroadcastChannel, non-leader tabs still see shared snapshots.
       if (!channel) adoptCached();

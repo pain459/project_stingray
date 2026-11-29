@@ -85,7 +85,7 @@ systemctl --failed --no-legend
 
 # 4. Is the API alive and reading hardware?
 curl -fsS http://127.0.0.1:8081/api/health
-# Datapoints endpoints require the single viewer session token (15 min idle expiry)
+# Datapoints endpoints require the single viewer token (fixed 15-minute lease)
 TOKEN=$(curl -fsS -X POST -H 'Content-Type: application/json' \
   -d '{"action":"acquire"}' http://127.0.0.1:8081/api/session \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
@@ -457,7 +457,7 @@ API surface for isolating a layer:
 | Endpoint | Use |
 |---|---|
 | `GET /api/health` | Uptime, mode, per-sensor read counters and errors; always open |
-| `POST /api/session` | `acquire` / `renew` / `release` the single 15-minute viewer session |
+| `POST /api/session` | `acquire` / `renew` (reports time left only) / `release` the single fixed 15-minute viewer session |
 | `GET /api/live` | Current measurements with `observed_at` and quality; requires `X-Stingray-Session` |
 | `GET /api/history?metric=<id>&hours=<n>&sensor=<id>` | Stored rows; accepts any stored metric; requires `X-Stingray-Session` |
 | `GET /api/datapoints?mode=latest\|history` | Dashboard surfaces; require `X-Stingray-Session` |

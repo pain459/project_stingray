@@ -8,10 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.2.17] - 2026-11-29
 
 ### Added
-- Server-enforced single browser session: `POST /api/session` acquire/renew/release,
-  one global token, 15-minute idle expiry, and `X-Stingray-Session` on datapoints
-  endpoints. Health, dashboard HTML and static assets stay open. Closing or
-  reloading the page releases the session immediately.
+- Server-enforced single browser session: `POST /api/session` acquire / renew
+  (status only) / release, one global token with a fixed non-renewable 15-minute
+  lease, and `X-Stingray-Session` on datapoints endpoints. The session expires at
+  15 minutes even if the page stays open. Health, dashboard HTML and static
+  assets stay open. Closing or reloading the page releases the session
+  immediately.
 - `scripts/compact_parquet.py`, shipped in the arm64 release, merges tiny chunks
   into one verified file per day, fsyncs the result and moves originals into
   `/mnt/stingray/archive/compact-<timestamp>/`. Dry run by default; `--apply`

@@ -34,7 +34,9 @@ def test_single_browser_session_lifecycle() -> None:
     css = (_STATIC / "css/main.css").read_text(encoding="utf-8")
 
     assert "const SESSION_URL = '/api/session'" in store
-    assert "const SESSION_RENEW_MS = 60000" in store
+    assert "Date.now() >= sessionExpiresAt" in store
+    assert "SESSION_RENEW_MS" not in store
+    assert "renewSession" not in store
     assert "'X-Stingray-Session': sessionToken" in store
     assert "keepalive: true" in store
     assert "action: 'release', token: token" in store
