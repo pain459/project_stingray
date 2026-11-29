@@ -85,10 +85,10 @@ plan's "previously verified" baseline note — the buses are currently off.
 | Check | Value |
 |---|---|
 | `vcgencmd get_throttled` | `throttled=0x0` (no undervoltage, no throttling, no historical flags) |
-| `vcgencmd measure_temp` | ~49–50 °C at idle |
+| `vcgencmd measure_temp` | ~49–50 °C at baseline; after side cooling, sysfs read 40.894 °C and post-cooling peak was 56.5 °C on 2026-11-29 |
 | `get_arm_voltage` | Not registered on this firmware (`Command not registered`) |
 | Undervoltage in `dmesg` | None found |
-| Fan | **Not present / disconnected.** Plan notes the Pi reportedly boots only with fan disconnected — open blocker (STG-004). |
+| Fan / cooling | Fan absent/disconnected at baseline (open STG-004). Side cooling applied 2026-11-29; telemetry confirms lower peak. Fan electrical root cause remains unverified. |
 
 ## 6. User and permissions
 
@@ -97,7 +97,7 @@ plan's "previously verified" baseline note — the buses are currently off.
 | User | `ravik` (uid 1000) |
 | Supplementary groups | `adm, dialout, cdrom, sudo, audio, video, plugdev, games, users, netdev, gpio(986), i2c(988), spi(989), render, input, lpadmin` |
 | Device access | User already in `i2c`, `spi`, `gpio` groups — good; no root needed for bus access once nodes exist. |
-| `sudo` | Password required (no passwordless sudo). |
+| `sudo` | Password required generally; narrow NOPASSWD rule exists for `/usr/bin/systemctl restart stingray.service`. |
 
 ## 7. Installed tooling (relevant)
 
@@ -141,7 +141,7 @@ without one. See [`wiring.md`](wiring.md) for the connection map and
 
 ## 10. Open hardware questions (must be resolved before Phase 03/05)
 
-- [ ] Fan power/boot issue (STG-004) — unresolved; no fan currently attached.
+- [ ] Fan power/boot issue (STG-004) — electrically unresolved; no fan confirmed attached, but side cooling applied 2026-11-29 with validated lower temperatures.
 - [ ] DFR0918 breakout revision and terminal assignments — needs physical confirmation.
 - [ ] Exact SPS30 interface mode (I2C vs UART) on the board in hand.
 - [ ] ILI9341 breakout board revision and control-pin (DC/RESET/CS) mapping.

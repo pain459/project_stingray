@@ -55,16 +55,18 @@ for the release process, bootstrap, verification and rollback, and
 [`docs/deployment/systemd-service.md`](docs/deployment/systemd-service.md)
 for the service/unit reference and troubleshooting.
 
-Current deployed release: **v0.2.18** (`b09066a`), verified on the Pi with
+Current deployed release: **v0.2.19** (`3e99638`), verified on the Pi with
 checksum-matched assets. It provides partition-pruned Parquet reads, the offline
 compaction tool (`scripts/compact_parquet.py`, dry run by default), a 1-hour
 history default and a single server-enforced browser session (fixed 15-minute
-lease, released when the page closes). The pending v0.2.19 shows the actual
-running version in Release Control and hides deploy actions when that version is
-already the latest GitHub release. The running version is read from
-`/opt/stingray/current/VERSION` and reported as `version` by `/api/health` and
-`running_version` by `/api/deploy/status`; the web-deploy status file records
-only browser-triggered deploys. `/api/health`, the dashboard HTML and static
+lease, released when the page closes). Release Control shows the actual running
+version from `/opt/stingray/current/VERSION` as `version` in `/api/health` and
+`running_version` in `/api/deploy/status`; it labels the older status-file result
+`Last web deploy` and hides `Deploy latest`/`Force redeploy` when the running
+version already matches the latest GitHub release. `Check for updates` remains
+available, and the web-deploy status file still records only browser-triggered
+deploys. Side cooling applied on 2026-11-29 reduced the observed Pi core peak
+from the 70–81 °C range to 56.5 °C. `/api/health`, the dashboard HTML and static
 assets stay open; datapoints endpoints require the `X-Stingray-Session` token
 from `POST /api/session`. See
 [`docs/deployment/operator-runbook.md`](docs/deployment/operator-runbook.md) for

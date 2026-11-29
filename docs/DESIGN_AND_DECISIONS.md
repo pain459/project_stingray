@@ -164,7 +164,7 @@ server-side cooldown.
 | Parquet restart-overwrite fix (UUID chunks) | done and deployed in v0.2.15 |
 | Durable Parquet writes and damaged-chunk tolerance | done and deployed in v0.2.16 |
 | ESP32 reference API capture / alert parity (Phase 08) | open / blocked on reference captures |
-| Fan/power root cause (STG-004) | open; original host runs without a fan |
+| Fan/power root cause (STG-004) | electrically open; side cooling applied 2026-11-29 and validated (peak 56.5 °C vs 70–81 °C before), fan itself still unconfirmed |
 
 Data volume reality check from the migrated dataset: roughly 500 measurements
 per minute at production cadence, ~112 MB/day of ZSTD Parquet; a 30-day
@@ -222,6 +222,7 @@ time-bounded (latest 2 h, count 24 h) and why bulk work happens on
   PM2.5 hole was caused by the old chunk-counter overwrite and cannot be
   restored from available backups. New releases prevent it from growing; they
   do not backfill it.
-- **Enclosure and cooling.** The owner is moving to a hardware phase to build
-  an enclosure and cooling for the Pi. The existing fan/power question
-  (STG-004) remains open; do not change thermal rules from software alone.
+- **Enclosure and cooling.** Side cooling was applied on 2026-11-29 and verified
+  from Pi telemetry: post-cooling peak 56.5 °C versus 70–81 °C before, matching
+  the owner's reported ~73 → ~56 °C drop. The fan/power question (STG-004) is
+  still electrically unresolved; do not change thermal rules from software alone.
