@@ -414,6 +414,13 @@ Decision tree:
    journal. The API starts a dedicated one-shot unit because a deploy restarts
    `stingray.service` and would kill a child of that service. Endpoints return
    `503` if the running release has deployment disabled.
+6. **UI shows an old version or still offers deploy when already latest.**
+   Compare `running_version` in `/api/deploy/status` with
+   `/opt/stingray/current/VERSION`; the legacy `version` in that payload and
+   `web-deploy-status.json` describe only the last browser-triggered deploy,
+   because timer and CLI deploys do not write that file. If both versions match
+   the latest GitHub tag and actions remain visible, the GitHub lookup failed;
+   keeping the actions visible is the intended safe fallback.
 
 Manual recovery, when needed:
 
@@ -474,14 +481,14 @@ API surface for isolating a layer:
 
 | Endpoint | Use |
 |---|---|
-| `GET /api/health` | Uptime, mode, per-sensor read counters and errors; always open |
+| `GET /api/health` | Uptime, mode, `version` from the running release, per-sensor read counters and errors; always open |
 | `POST /api/session` | `acquire` / `renew` (reports time left only) / `release` the single fixed 15-minute viewer session |
 | `GET /api/live` | Current measurements with `observed_at` and quality; requires `X-Stingray-Session` |
 | `GET /api/history?metric=<id>&hours=<n>&sensor=<id>` | Stored rows; accepts any stored metric; requires `X-Stingray-Session` |
 | `GET /api/datapoints?mode=latest\|history` | Dashboard surfaces; require `X-Stingray-Session` |
 | `GET /api/summaries`, `GET /api/summaries/latest` | Generated summaries |
 | `POST /api/summaries/refresh` | On-demand run (server-side cooldown applies) |
-| `GET /api/deploy/status` | Last deploy result |
+| `GET /api/deploy/status` | `running_version` from `/opt/stingray/current/VERSION` plus the last browser-triggered deploy result |
 
 ## Evidence to capture before escalating
 

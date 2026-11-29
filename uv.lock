@@ -1085,7 +1085,7 @@ wheels = [
 
 [[package]]
 name = "stingray"
-version = "0.2.18"
+version = "0.2.19"
 source = { editable = "." }
 dependencies = [
     { name = "duckdb" },

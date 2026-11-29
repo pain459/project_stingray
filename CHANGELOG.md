@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.19] - 2026-11-29
+
+### Added
+- Release Control shows the running version from `/opt/stingray/current/VERSION`, exposed as `running_version` in `/api/deploy/status` and `version` in `/api/health`.
+- Deploy actions are hidden when the running version already matches the latest GitHub release; `Check for updates` remains available.
+
+### Changed
+- The legacy deploy file result is labelled `Last web deploy` so it is no longer presented as the running release. Timer and CLI deploys do not write that web-status file.
+
+### Fixed
+- Bumped the cached `deploy.js` asset to `?v=4` so browsers load the new logic.
+
 ## [0.2.18] - 2026-11-29
 
 ### Fixed

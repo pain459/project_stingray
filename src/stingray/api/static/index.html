@@ -164,6 +164,7 @@
     <div>
       <span class="eyebrow">Release control</span>
       <h2>Release deployment</h2>
+      <span class="deploy-running" id="deployRunning">Checking running version...</span>
     </div>
     <span class="deploy-status" id="deployStatus">Checking deploy status...</span>
   </div>
@@ -175,7 +176,7 @@
   <div class="deploy-update" id="deployUpdate"></div>
   <details class="deploy-details">
     <summary>About deploy actions</summary>
-    <p>Deploy latest installs only a newer release. Force redeploy re-downloads and reinstalls the current latest release. The service restarts during either action; no authentication is applied because this dashboard is for the trusted LAN only.</p>
+    <p>Deploy latest installs only a newer release. Force redeploy re-downloads and reinstalls the current latest release. Both actions are hidden when the running version already matches the latest GitHub release. The service restarts during either action; no authentication is applied because this dashboard is for the trusted LAN only.</p>
   </details>
 </section>
 
@@ -210,7 +211,7 @@
 <script src="js/history.js?v=14"></script>
 <script src="js/live.js?v=14"></script>
 <script src="js/summary.js?v=12"></script>
-<script src="js/deploy.js?v=3"></script>
+<script src="js/deploy.js?v=4"></script>
 <script src="js/app.js?v=12"></script>
 </body>
 </html>

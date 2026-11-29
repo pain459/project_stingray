@@ -10,6 +10,7 @@ from pathlib import Path
 from subprocess import CompletedProcess
 from unittest.mock import patch
 
+from stingray.api import server as server_module
 from stingray.api.server import ApiState, create_api_server
 from stingray.core.config import AppConfig, DeployConfig
 from stingray.deploy_control import DeployControl
@@ -150,6 +151,16 @@ def test_final_status_is_exposed(tmp_path: Path) -> None:
     assert result["exit_code"] == 0
 
 
+def test_running_version_reads_deployed_release_file(tmp_path: Path) -> None:
+    version_file = tmp_path / "VERSION"
+    version_file.write_text("0.2.18\n", encoding="utf-8")
+    with patch.object(server_module, "_RUNNING_VERSION_PATH", version_file):
+        assert server_module._running_version() == "0.2.18"
+
+    with patch.object(server_module, "_RUNNING_VERSION_PATH", tmp_path / "missing"):
+        assert server_module._running_version() is None
+
+
 class TestDeployEndpoints:
     def test_post_and_status_routes(self, tmp_path: Path) -> None:
         control = DeployControl(_config(tmp_path))
@@ -199,6 +210,35 @@ class TestDeployEndpoints:
             trigger = conn.getresponse()
             assert trigger.status == 503
             trigger.read()
+            conn.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+    def test_status_and_health_report_running_version(self, tmp_path: Path) -> None:
+        version_file = tmp_path / "VERSION"
+        version_file.write_text("0.2.19\n", encoding="utf-8")
+        control = DeployControl(_config(tmp_path))
+        scheduler = type("FakeScheduler", (), {"stats": {}})()
+        state = ApiState(scheduler, str(tmp_path), deploy=control)  # type: ignore[arg-type]
+        server = create_api_server("127.0.0.1", 0, state)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            with patch.object(server_module, "_RUNNING_VERSION_PATH", version_file):
+                conn.request("GET", "/api/deploy/status")
+                status = conn.getresponse()
+                assert status.status == 200
+                payload = json.loads(status.read().decode("utf-8"))
+                assert payload["configured"] is True
+                assert payload["running_version"] == "0.2.19"
+
+                conn.request("GET", "/api/health")
+                health = conn.getresponse()
+                assert health.status == 200
+                assert json.loads(health.read().decode("utf-8"))["version"] == "0.2.19"
             conn.close()
         finally:
             server.shutdown()

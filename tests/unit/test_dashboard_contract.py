@@ -125,7 +125,7 @@ def test_script_tags_are_ordered_and_cache_bumped() -> None:
         "js/history.js?v=14",
         "js/live.js?v=14",
         "js/summary.js?v=12",
-        "js/deploy.js?v=3",
+        "js/deploy.js?v=4",
         "js/app.js?v=12",
     ]
 
@@ -142,6 +142,7 @@ def test_chart_breaks_line_at_data_gaps() -> None:
 def test_deploy_panel_has_read_only_update_check() -> None:
     html = (_STATIC / "index.html").read_text(encoding="utf-8")
     assert 'id="deployCheck"' in html
+    assert 'id="deployRunning"' in html
     assert 'id="deployUpdate"' in html
     assert "<details" in html and "About deploy actions" in html
 
@@ -149,6 +150,15 @@ def test_deploy_panel_has_read_only_update_check() -> None:
     assert "api.github.com/repos/pain459/project_stingray/releases/latest" in deploy
     assert "window.checkDeployUpdates = checkUpdates" in deploy
     assert "deployCheck" in deploy
+
+
+def test_release_control_hides_deploy_actions_when_running_is_latest() -> None:
+    deploy = _js("deploy.js")
+    assert "payload.running_version" in deploy
+    assert "setRunningFromSystem(current.system)" in deploy
+    assert "button.hidden = isUpToDate()" in deploy
+    assert "checkUpdates();" in deploy
+    assert "Last web deploy: " in deploy
 
 
 def test_clock_is_browser_local() -> None:

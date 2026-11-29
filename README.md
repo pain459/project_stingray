@@ -55,15 +55,18 @@ for the release process, bootstrap, verification and rollback, and
 [`docs/deployment/systemd-service.md`](docs/deployment/systemd-service.md)
 for the service/unit reference and troubleshooting.
 
-Current deployed release: **v0.2.17** (`51a388f`), verified on the Pi with
+Current deployed release: **v0.2.18** (`b09066a`), verified on the Pi with
 checksum-matched assets. It provides partition-pruned Parquet reads, the offline
 compaction tool (`scripts/compact_parquet.py`, dry run by default), a 1-hour
 history default and a single server-enforced browser session (fixed 15-minute
-lease, released when the page closes). `/api/health`, the dashboard HTML and
-static assets stay open; datapoints endpoints require the `X-Stingray-Session`
-token from `POST /api/session`. The pending v0.2.18 fixes a browser race where
-widgets asked for history before the token existed and were shown a false
-session-expired notice. See
+lease, released when the page closes). The pending v0.2.19 shows the actual
+running version in Release Control and hides deploy actions when that version is
+already the latest GitHub release. The running version is read from
+`/opt/stingray/current/VERSION` and reported as `version` by `/api/health` and
+`running_version` by `/api/deploy/status`; the web-deploy status file records
+only browser-triggered deploys. `/api/health`, the dashboard HTML and static
+assets stay open; datapoints endpoints require the `X-Stingray-Session` token
+from `POST /api/session`. See
 [`docs/deployment/operator-runbook.md`](docs/deployment/operator-runbook.md) for
 the token-acquisition and compaction procedures.
 

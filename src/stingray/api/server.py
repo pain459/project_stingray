@@ -12,10 +12,10 @@ Endpoints:
                      -> bounded samples for one metric, optionally only new rows
     GET /api/live    -> legacy alias for the latest datapoint snapshot
     GET /api/history -> legacy alias for the history mode
-    GET /api/health  -> process + scheduler health
+    GET /api/health  -> process, scheduler health, and running version
     GET /api/summaries -> recent hourly LLM summaries
     POST /api/summaries/refresh -> start an on-demand summary (rate-limited)
-    GET /api/deploy/status -> last web-triggered deploy result
+    GET /api/deploy/status -> last web-triggered deploy result + running version
     POST /api/deploy       -> deploy the latest GitHub release
     POST /api/deploy/force -> reinstall the latest release even at the same version
     POST /api/session      -> acquire / renew (time left only) / release the one
@@ -51,6 +51,17 @@ log = logging.getLogger("stingray.api")
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _DASHBOARD_HTML = _STATIC_DIR / "index.html"
+_RUNNING_VERSION_PATH = Path("/opt/stingray/current/VERSION")
+
+
+def _running_version() -> str | None:
+    """Version of the release currently linked as /opt/stingray/current."""
+    try:
+        value = _RUNNING_VERSION_PATH.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return None
+    return value or None
+
 
 _MIME_TYPES: dict[str, str] = {
     ".html": "text/html; charset=utf-8",
@@ -477,6 +488,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         return {
             "uptime_seconds": round(self.state.uptime_seconds(), 1),
             "mode": self.state.mode,
+            "version": _running_version(),
             "stats": stats_out,
             "time": datetime.now(UTC).isoformat(),
         }
@@ -490,9 +502,13 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def _deploy_status_payload(self) -> dict[str, Any]:
         control = self.state.deploy
+        payload: dict[str, Any]
         if control is not None:
-            return control.status()
-        return {"configured": False, "state": "idle"}
+            payload = control.status()
+        else:
+            payload = {"configured": False, "state": "idle"}
+        payload["running_version"] = _running_version()
+        return payload
 
     def _latest_payload(self) -> dict[str, Any]:
         """Build (or reuse) the one snapshot that serves all browser tabs."""
@@ -696,10 +712,8 @@ class ApiHandler(BaseHTTPRequestHandler):
         _json_response(self, status, payload)
 
     def _serve_deploy_status(self) -> None:
-        """Last web-triggered deploy result (or disabled state)."""
-        control = self.state.deploy
-        status = control.status() if control is not None else {"configured": False, "state": "idle"}
-        _json_response(self, 200, status)
+        """Last web-triggered deploy result and the running release version."""
+        _json_response(self, 200, self._deploy_status_payload())
 
     def _serve_deploy(self, *, force: bool) -> None:
         """Trigger the Pi's deploy unit with a fixed, non-user-supplied argv."""

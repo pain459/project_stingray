@@ -144,8 +144,10 @@ the same Pi deploy CLI as the timer, through a dedicated one-shot systemd unit:
   newer tag exists.
 - `POST /api/deploy/force` → `stingray-web-deploy@force.service` — re-downloads
   and reinstalls the latest release even at the same version.
-- `GET /api/deploy/status` → the last result from
-  `/opt/stingray/web-deploy-status.json`.
+- `GET /api/deploy/status` → `running_version` from
+  `/opt/stingray/current/VERSION` plus the last result from
+  `/opt/stingray/web-deploy-status.json` (browser-triggered deploys only).
+- `GET /api/health` → `version` from the same `VERSION` file.
 
 The unit is required because a deploy restarts `stingray.service`; a process
 spawned by the web API would be killed with the service. The API passes only
@@ -156,6 +158,12 @@ trusted LAN only.
 Both POST requests return `202` immediately. The page then polls the status
 endpoint while the service restarts and shows the final version and result.
 A deploy that fails its health check still rolls back as described above.
+
+Release Control reads the running version on load and checks GitHub
+automatically. It displays `Running version: vX`, labels the status file result
+`Last web deploy`, and hides `Deploy latest` and `Force redeploy` when the
+running version equals the latest GitHub tag. `Check for updates` stays
+available; if GitHub or either version is unknown, deploy actions stay visible.
 
 ### One-time setup on an existing Pi
 
@@ -176,8 +184,10 @@ service. Verify from `pathfinder`:
 curl -fsS http://192.168.68.53:8081/api/deploy/status
 ```
 
-The buttons appear after a release with `deploy.enabled: true` is running;
-before that, the endpoints return `503` and the UI says deployment is disabled.
+The buttons appear after a release with `deploy.enabled: true` is running; the
+deploy buttons are hidden again when that running version already matches the
+latest GitHub release. Before an enabled release, the endpoints return `503` and
+the UI says deployment is disabled.
 
 ## Why a prebuilt venv
 

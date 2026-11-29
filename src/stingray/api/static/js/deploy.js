@@ -1,6 +1,6 @@
 /**
- * deploy.js — Web triggers for Pi release deployment plus a read-only GitHub
- * release lookup.
+ * deploy.js — Web triggers for Pi release deployment, running-version display,
+ * and a read-only GitHub release lookup.
  *
  * The deploy restarts stingray.service, so the POST returns 202 immediately and
  * this script polls /api/deploy/status until the CLI writes its final result.
@@ -17,6 +17,10 @@
 
   let busy = false;
   let pollTimer = null;
+  let runningVersion = null;
+  let latestTag = null;
+  let latestLabel = '';
+  let updateError = '';
 
   function setStatus(message) {
     const el = $('deployStatus');
@@ -47,9 +51,56 @@
     return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString();
   }
 
+  function displayVersion(value) {
+    const raw = typeof value === 'string' ? value.trim() : '';
+    if (!raw || /^v/i.test(raw)) return raw;
+    return 'v' + raw;
+  }
+
+  function comparableVersion(value) {
+    return displayVersion(value).replace(/^v/i, '').trim();
+  }
+
+  function isUpToDate() {
+    const current = comparableVersion(runningVersion);
+    const latest = comparableVersion(latestTag);
+    return Boolean(current && latest && current === latest);
+  }
+
+  function renderUpdate() {
+    const el = $('deployUpdate');
+    if (!el) return;
+    const text = latestLabel ? latestLabel + (isUpToDate() ? ' · already running' : '') : updateError;
+    if (el.textContent !== text) el.textContent = text;
+  }
+
+  function updateDeployActions() {
+    ['deployLatest', 'deployForce'].forEach(function (id) {
+      const button = $(id);
+      if (button) button.hidden = isUpToDate();
+    });
+    renderUpdate();
+  }
+
+  function setRunningVersion(value) {
+    const raw = typeof value === 'string' ? value.trim() : '';
+    runningVersion = raw || null;
+    setText('deployRunning', 'Running version: ' + (runningVersion ? displayVersion(runningVersion) : 'unknown'));
+    updateDeployActions();
+  }
+
+  function applyRunningVersion(payload) {
+    if (payload && payload.running_version) setRunningVersion(payload.running_version);
+  }
+
+  function setRunningFromSystem(payload) {
+    if (payload && payload.version) setRunningVersion(payload.version);
+  }
+
   /** Read-only GitHub release lookup; never triggers or installs a deploy. */
   async function checkUpdates() {
     if (busy) return;
+    updateError = '';
     setText('deployUpdate', 'Checking GitHub for the latest release...');
     try {
       const response = await fetch(GH_LATEST, {
@@ -58,12 +109,16 @@
       });
       if (!response.ok) throw new Error('HTTP ' + response.status);
       const release = await response.json();
-      const tag = release.tag_name || release.name || 'unknown';
+      latestTag = release.tag_name || release.name || 'unknown';
       const published = formatDate(release.published_at);
-      setText('deployUpdate', 'Latest on GitHub: ' + tag + (published ? ' · published ' + published : ''));
+      latestLabel = 'Latest on GitHub: ' + displayVersion(latestTag) +
+        (published ? ' · published ' + published : '');
     } catch (err) {
-      setText('deployUpdate', 'Update check unavailable: ' + (err && err.message ? err.message : 'network error'));
+      latestTag = null;
+      latestLabel = '';
+      updateError = 'Update check unavailable: ' + (err && err.message ? err.message : 'network error');
     }
+    updateDeployActions();
   }
 
   function startedMillis(payload) {
@@ -88,6 +143,7 @@
   /** Return true when the deploy has reached a final state. */
   function applyResult(payload, since) {
     if (!payload) return false;
+    applyRunningVersion(payload);
     if (payload.configured === false) {
       setStatus('Web deployment is not configured on this host');
       return true;
@@ -128,6 +184,7 @@
       try {
         if (applyResult(await fetchStatus(), since)) {
           finish();
+          checkUpdates();
           return;
         }
       } catch (err) {
@@ -169,14 +226,15 @@
   }
 
   function renderStatus(payload) {
+    applyRunningVersion(payload);
     if (!payload || payload.configured === false) {
       setStatus('Web deployment disabled');
     } else if (payload.state === 'running') {
       setStatus('A deployment is running...');
     } else if (payload.state === 'success' || payload.state === 'error') {
       setStatus(
-        'Last deploy: ' + payload.state +
-        (payload.version ? ' v' + payload.version : '') +
+        'Last web deploy: ' + payload.state +
+        (payload.version ? ' ' + displayVersion(payload.version) : '') +
         ' · ' + formatTime(payload.finished_at)
       );
     } else {
@@ -188,6 +246,7 @@
     if (busy) return;
     const current = window.DP && window.DP.state.latest;
     if (current && current.deploy) {
+      setRunningFromSystem(current.system);
       renderStatus(current.deploy);
       return;
     }
@@ -207,11 +266,13 @@
     if (force) force.addEventListener('click', function () { trigger(true); });
     if (window.DP) {
       window.DP.subscribe(function (state) {
-        if (busy || !state || !state.latest || !state.latest.deploy) return;
-        renderStatus(state.latest.deploy);
+        if (busy || !state || !state.latest) return;
+        setRunningFromSystem(state.latest.system);
+        if (state.latest.deploy) renderStatus(state.latest.deploy);
       });
     }
     refreshStatus();
+    checkUpdates();
   }
 
   window.fetchDeployStatus = refreshStatus;
